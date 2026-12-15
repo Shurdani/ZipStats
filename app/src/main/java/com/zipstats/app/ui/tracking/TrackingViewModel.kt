@@ -267,6 +267,9 @@ class TrackingViewModel @Inject constructor(
     fun shouldAskSurfaceConditionQuestionsOnFinish(): Boolean =
         weatherMonitoring.shouldAskSurfaceConditionQuestionsOnFinish()
 
+    fun shouldAskOnlyWetRoadOnFinish(): Boolean =
+        weatherMonitoring.shouldAskOnlyWetRoadOnFinish()
+
     fun finishTracking(
         notes: String = "",
         addToRecords: Boolean = false,

@@ -111,6 +111,14 @@ class WeatherMonitoringUseCase @Inject constructor(
 
     private var recentPrecipitation3h: Double = 0.0
 
+    /** Muestra de mayor humedad de la ruta, para preguntar si el suelo estaba húmedo. */
+    private var peakQuestionHumidity: Int = -1
+    private var peakQuestionTemperature: Double? = null
+    private var peakQuestionDewPoint: Double? = null
+    private var peakQuestionIsDay: Boolean = true
+    private var peakQuestionWindSpeed: Double? = null
+    private var peakQuestionCondition: String = ""
+
     private var maxWindSpeed = 0.0
     private var maxWindGusts = 0.0
     private var minTemperature = Double.MAX_VALUE
@@ -451,6 +459,14 @@ class WeatherMonitoringUseCase @Inject constructor(
             _startWeatherWindChill = snapshot.windChill
             _startWeatherHeatIndex = snapshot.heatIndex
             _startWeatherHumidity = snapshot.humidity
+            noteHumiditySample(
+                humidity = snapshot.humidity,
+                temperature = snapshot.temperature,
+                dewPoint = snapshot.dewPoint,
+                isDay = snapshot.isDay,
+                windSpeed = snapshot.windSpeed,
+                condition = snapshot.icon
+            )
             _startWeatherWindSpeed = snapshot.windSpeed
             _startWeatherUvIndex = snapshot.uvIndex
             _startWeatherWindDirection = snapshot.windDirection
@@ -660,6 +676,14 @@ class WeatherMonitoringUseCase @Inject constructor(
                         _startWeatherWindChill = weather.windChill
                         _startWeatherHeatIndex = weather.heatIndex
                         _startWeatherHumidity = weather.humidity
+                        noteHumiditySample(
+                            humidity = weather.humidity,
+                            temperature = weather.temperature,
+                            dewPoint = weather.dewPoint,
+                            isDay = weather.isDay,
+                            windSpeed = weather.windSpeed,
+                            condition = weather.icon
+                        )
                         _startWeatherWindSpeed = weather.windSpeed
                         _startWeatherUvIndex = weather.uvIndex
                         _startWeatherWindDirection = weather.windDirection
@@ -772,6 +796,14 @@ class WeatherMonitoringUseCase @Inject constructor(
                             "✅ [Monitoreo continuo] Clima obtenido: ${weather.temperature}°C, " +
                                 "condición=${weather.icon}, precip=${weather.precipitation}mm, " +
                                 "humedad=${weather.humidity}%"
+                        )
+                        noteHumiditySample(
+                            humidity = weather.humidity,
+                            temperature = weather.temperature,
+                            dewPoint = weather.dewPoint,
+                            isDay = weather.isDay,
+                            windSpeed = weather.windSpeed,
+                            condition = weather.icon
                         )
 
                         val currentStatus = _weatherStatus.value
@@ -1097,6 +1129,14 @@ class WeatherMonitoringUseCase @Inject constructor(
                 _startWeatherWindChill = weather.windChill
                 _startWeatherHeatIndex = weather.heatIndex
                 _startWeatherHumidity = weather.humidity
+                noteHumiditySample(
+                    humidity = weather.humidity,
+                    temperature = weather.temperature,
+                    dewPoint = weather.dewPoint,
+                    isDay = weather.isDay,
+                    windSpeed = weather.windSpeed,
+                    condition = weather.icon
+                )
                 _startWeatherWindSpeed = weather.windSpeed
                 _startWeatherUvIndex = weather.uvIndex
                 _startWeatherWindDirection = weather.windDirection
@@ -1228,7 +1268,17 @@ class WeatherMonitoringUseCase @Inject constructor(
         }
     }
 
-    fun shouldAskSurfaceConditionQuestionsOnFinish(): Boolean {
+    fun shouldAskSurfaceConditionQuestionsOnFinish(): Boolean =
+        hasExplicitSurfaceQuestionSignal() || isNearCondensationForQuestion()
+
+    /**
+     * Solo la pregunta de suelo húmedo: la humedad se acercó al umbral de condensación
+     * y no hay otra señal (lluvia, nublado, niebla, precipitación).
+     */
+    fun shouldAskOnlyWetRoadOnFinish(): Boolean =
+        !hasExplicitSurfaceQuestionSignal() && isNearCondensationForQuestion()
+
+    private fun hasExplicitSurfaceQuestionSignal(): Boolean {
         val detectedSurfaceCondition = getSurfaceConditionTypeForConfirmation()
         if (detectedSurfaceCondition != SurfaceConditionType.NONE) {
             return true
@@ -1250,15 +1300,6 @@ class WeatherMonitoringUseCase @Inject constructor(
         val isCloudyByCode = _startWeatherCode == 3 || _finalWeatherCode == 3
         val isFoggy = startCondition in foggyConditions || finalCondition in foggyConditions
 
-        val humidity = _finalWeatherHumidity ?: _startWeatherHumidity
-        val temperature = _finalWeatherTemperature ?: _startWeatherTemperature
-        val dewPoint = _finalWeatherDewPoint ?: _startWeatherDewPoint
-
-        val hasHumidityCondensationSignal = humidity != null &&
-            humidity >= 88 &&
-            temperature != null &&
-            kotlin.math.abs(temperature - dewPoint!!) <= 2.0
-
         val hasRecentPrecipitationSignal =
             recentPrecipitation3h >= 0.15 || weatherMaxPrecipitation >= 0.15
 
@@ -1279,8 +1320,51 @@ class WeatherMonitoringUseCase @Inject constructor(
             isCloudyByCode ||
             isFoggy ||
             hasRecentPrecipitationSignal ||
-            hasHumidityCondensationSignal ||
             hasMoistureDescription
+    }
+
+    private fun isNearCondensationForQuestion(): Boolean {
+        if (peakQuestionHumidity < 0) return false
+        val latitude = _initialWeatherLatitude
+        val longitude = _initialWeatherLongitude
+        val region = if (latitude != null && longitude != null) {
+            resolveClimateRegion(latitude, longitude)
+        } else {
+            resolveClimateRegionWithoutGps()
+        }
+        val near = weatherAdvisor.isApproachingCondensation(
+            humidity = peakQuestionHumidity,
+            isDay = peakQuestionIsDay,
+            temperature = peakQuestionTemperature,
+            dewPoint = peakQuestionDewPoint,
+            windSpeed = peakQuestionWindSpeed,
+            condition = peakQuestionCondition,
+            climateRegion = region
+        )
+        if (near) {
+            Log.d(
+                TAG,
+                "🛣️ Pregunta de suelo húmedo: humedad $peakQuestionHumidity% cerca de condensación ($region)"
+            )
+        }
+        return near
+    }
+
+    private fun noteHumiditySample(
+        humidity: Int,
+        temperature: Double,
+        dewPoint: Double?,
+        isDay: Boolean,
+        windSpeed: Double?,
+        condition: String,
+    ) {
+        if (humidity <= peakQuestionHumidity) return
+        peakQuestionHumidity = humidity
+        peakQuestionTemperature = temperature
+        peakQuestionDewPoint = dewPoint
+        peakQuestionIsDay = isDay
+        peakQuestionWindSpeed = windSpeed
+        peakQuestionCondition = condition
     }
 
     fun resetAll() {
@@ -1328,6 +1412,12 @@ class WeatherMonitoringUseCase @Inject constructor(
         weatherRainStartMinute = null
         weatherRainReason = null
         sessionClimateRegion = null
+        peakQuestionHumidity = -1
+        peakQuestionTemperature = null
+        peakQuestionDewPoint = null
+        peakQuestionIsDay = true
+        peakQuestionWindSpeed = null
+        peakQuestionCondition = ""
 
         maxWindSpeed = 0.0
         maxWindGusts = 0.0
@@ -1377,6 +1467,12 @@ class WeatherMonitoringUseCase @Inject constructor(
         weatherHadWetRoad = false
         weatherHadExtremeConditions = false
         sessionClimateRegion = null
+        peakQuestionHumidity = -1
+        peakQuestionTemperature = null
+        peakQuestionDewPoint = null
+        peakQuestionIsDay = true
+        peakQuestionWindSpeed = null
+        peakQuestionCondition = ""
         maxWindSpeed = 0.0
         maxWindGusts = 0.0
         minTemperature = Double.MAX_VALUE

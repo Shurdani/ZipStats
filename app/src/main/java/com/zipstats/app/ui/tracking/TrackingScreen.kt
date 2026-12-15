@@ -206,6 +206,7 @@ fun TrackingScreen(
     var showCancelDialog by remember { mutableStateOf(false) }
     var surfaceConditionType by remember { mutableStateOf(SurfaceConditionType.NONE) }
     var shouldAskSurfaceQuestions by remember { mutableStateOf(false) }
+    var askOnlyWetRoad by remember { mutableStateOf(false) }
 
     val hasLocationPermission = permissionManager.hasLocationPermissions()
     val hasNotificationPermission = permissionManager.hasNotificationPermission()
@@ -398,6 +399,7 @@ fun TrackingScreen(
                         onFinish = {
                             surfaceConditionType = viewModel.getSurfaceConditionTypeForConfirmation()
                             shouldAskSurfaceQuestions = viewModel.shouldAskSurfaceConditionQuestionsOnFinish()
+                            askOnlyWetRoad = viewModel.shouldAskOnlyWetRoadOnFinish()
                             showFinishDialog = true
                         },
                         onCancel = { showCancelDialog = true },
@@ -434,6 +436,7 @@ fun TrackingScreen(
                 duration = duration,
                 surfaceConditionType = surfaceConditionType,
                 shouldAskSurfaceQuestions = shouldAskSurfaceQuestions,
+                askOnlyWetRoad = askOnlyWetRoad,
                 onConfirm = { notes, addToRecords, selectedSurfaceConditionType ->
                     // Activar flag de cierre ANTES de cualquier estado
                     // Esto congela la UI y evita cualquier flash
@@ -1453,6 +1456,7 @@ fun FinishRouteBottomSheet(
     duration: Long,
     surfaceConditionType: SurfaceConditionType,
     shouldAskSurfaceQuestions: Boolean,
+    askOnlyWetRoad: Boolean = false,
     onConfirm: (String, Boolean, SurfaceConditionType) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1521,46 +1525,48 @@ fun FinishRouteBottomSheet(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    ZipStatsText(
-                        text = "¿Llovió durante la ruta?",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 2,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
+                    if (!askOnlyWetRoad) {
+                        ZipStatsText(
+                            text = "¿Llovió durante la ruta?",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable {
-                                didRain = true
-                                wasWetRoad = false
-                            }
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            RadioButton(
-                                selected = didRain,
-                                onClick = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.clickable {
                                     didRain = true
                                     wasWetRoad = false
                                 }
-                            )
-                            ZipStatsText("Sí")
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable { didRain = false }
-                        ) {
-                            RadioButton(
-                                selected = !didRain,
-                                onClick = { didRain = false }
-                            )
-                            ZipStatsText("No")
+                            ) {
+                                RadioButton(
+                                    selected = didRain,
+                                    onClick = {
+                                        didRain = true
+                                        wasWetRoad = false
+                                    }
+                                )
+                                ZipStatsText("Sí")
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.clickable { didRain = false }
+                            ) {
+                                RadioButton(
+                                    selected = !didRain,
+                                    onClick = { didRain = false }
+                                )
+                                ZipStatsText("No")
+                            }
                         }
                     }
 
-                    if (!didRain) {
+                    if (askOnlyWetRoad || !didRain) {
                         ZipStatsText(
                             text = "¿Estaba húmedo el suelo?",
                             style = MaterialTheme.typography.bodyMedium,

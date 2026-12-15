@@ -241,20 +241,26 @@ class WeatherAdvisor {
                     (recentPrecipitation3h >= effectiveRecent3hStrong && humidity >= t.recent3hStrongHumidity)
 
         // 3. CONDENSACIÓN / ROCÍO
-        // Requiere dewpoint MUY cercano a la temperatura. En verano (asfalto cálido)
-        // se descarta porque la superficie no llega al punto de rocío.
+        // El asfalto de noche suele estar 2–4 °C más frío que el aire (enfriamiento
+        // radiativo), así que el spread aéreo puede ser holgado y el suelo ya mojado.
+        // Si Google no manda dewPoint, no se bloquea: a estos umbrales de humedad
+        // la humedad relativa es señal suficiente de noche.
+        val condensationDewOk = dewSpread == null ||
+                dewSpread <= t.condensationDewSpread ||
+                isColdAsphalt
         val isCondensing = !isWarmAsphalt &&
                 humidity >= t.condensationHumidity && (
                 (cond == "FOG" || cond == "HAZE") ||
-                        (!isDay && (dewSpread ?: 10.0) <= t.condensationDewSpread)
+                        (!isDay && condensationDewOk)
                 )
 
         // 4. HUMEDAD EXTREMA (saturación nocturna)
         // Limitada a noche y a asfalto NO cálido para evitar falsos positivos de verano.
+        val extremeDewOk = dewSpread == null || dewSpread <= t.extremeDewSpread
         val isExtremelyHumid = !isWarmAsphalt &&
                 !isDay &&
                 humidity >= t.extremeHumidity &&
-                (dewSpread ?: 10.0) <= t.extremeDewSpread
+                extremeDewOk
 
         // ──────────────────────────────────────────────────────────
         // RESULTADO FINAL
@@ -281,6 +287,57 @@ class WeatherAdvisor {
         }
 
         return isWet
+    }
+
+    /**
+     * Humedad nocturna cerca del umbral de condensación, sin llegar a activar el badge.
+     * Sirve para preguntar al usuario al guardar: el rocío depende de variables que
+     * la API no ve (temperatura real del asfalto, sombra, hora exacta).
+     *
+     * Banda: desde 6 puntos por debajo de [WetRoadThresholds.condensationHumidity]
+     * hasta justo por debajo, o humedad ya en umbral pero con el punto de rocío
+     * un poco más abierto de lo que exige el badge.
+     */
+    fun isApproachingCondensation(
+        humidity: Int,
+        isDay: Boolean,
+        temperature: Double?,
+        dewPoint: Double?,
+        windSpeed: Double? = null,
+        condition: String = "",
+        climateRegion: ClimateRegion = ClimateRegion.MEDITERRANEAN_COAST,
+        season: Season? = null,
+    ): Boolean {
+        val effectiveSeason = season ?: detectSeason(temperature)
+        val t = getThresholds(climateRegion, effectiveSeason)
+        val isWarmAsphalt = (temperature ?: -100.0) >= t.warmAsphaltTemp
+        if (isWarmAsphalt) return false
+
+        val cond = condition.uppercase()
+        val isFog = cond == "FOG" || cond == "HAZE" || cond.contains("MIST")
+        if (isDay && !isFog) return false
+
+        val windSpeedKmh = windSpeed ?: 0.0
+        if (humidity < t.autoDryHumidityWind && windSpeedKmh > t.autoDryWindKmh) return false
+
+        val dewSpread = if (temperature != null && dewPoint != null) temperature - dewPoint else null
+        val isColdAsphalt = (temperature ?: 100.0) <= t.coldAsphaltTemp
+        val humidityFloor = t.condensationHumidity - CONDENSATION_APPROACH_MARGIN
+
+        val humidityNear = humidity in humidityFloor until t.condensationHumidity
+        if (humidityNear) {
+            val dewTooDry = dewSpread != null &&
+                !isColdAsphalt &&
+                dewSpread > t.condensationDewSpread + CONDENSATION_DEW_APPROACH_SLACK
+            return !dewTooDry
+        }
+
+        val dewJustOverLimit = humidity >= t.condensationHumidity &&
+            dewSpread != null &&
+            !isColdAsphalt &&
+            dewSpread > t.condensationDewSpread &&
+            dewSpread <= t.condensationDewSpread + CONDENSATION_DEW_APPROACH_SLACK
+        return dewJustOverLimit
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -410,24 +467,25 @@ class WeatherAdvisor {
             warmAsphaltTemp = 24.0, coldAsphaltTemp = 14.0
         )
         Season.WINTER -> WetRoadThresholds(
-            condensationHumidity = 88, condensationDewSpread = 2.5,
-            extremeHumidity = 95, extremeDewSpread = 3.0,
-            precip24hThreshold = 1.5, precip24hHumidity = 75,
-            recent3hThreshold = 0.4, recent3hHumidity = 72,
-            recent3hStrongThreshold = 0.2, recent3hStrongHumidity = 85,
+            // Noches BCN ~80–90 % HR: 88 dejaba fuera calzadas claramente mojadas (p. ej. 85 % a las 21 h).
+            condensationHumidity = 82, condensationDewSpread = 3.5,
+            extremeHumidity = 90, extremeDewSpread = 4.0,
+            precip24hThreshold = 1.0, precip24hHumidity = 70,
+            recent3hThreshold = 0.3, recent3hHumidity = 68,
+            recent3hStrongThreshold = 0.15, recent3hStrongHumidity = 80,
             autoDryHumidityDay = 55, autoDryHumidityWind = 45,
             autoDryWindKmh = 25.0,
-            warmAsphaltTemp = 18.0, coldAsphaltTemp = 6.0
+            warmAsphaltTemp = 18.0, coldAsphaltTemp = 12.0
         )
         Season.SPRING, Season.AUTUMN -> WetRoadThresholds(
-            condensationHumidity = 92, condensationDewSpread = 2.0,
-            extremeHumidity = 97, extremeDewSpread = 2.5,
-            precip24hThreshold = 2.5, precip24hHumidity = 78,
-            recent3hThreshold = 0.6, recent3hHumidity = 75,
-            recent3hStrongThreshold = 0.3, recent3hStrongHumidity = 88,
+            condensationHumidity = 86, condensationDewSpread = 3.0,
+            extremeHumidity = 93, extremeDewSpread = 3.5,
+            precip24hThreshold = 2.0, precip24hHumidity = 75,
+            recent3hThreshold = 0.5, recent3hHumidity = 72,
+            recent3hStrongThreshold = 0.25, recent3hStrongHumidity = 85,
             autoDryHumidityDay = 65, autoDryHumidityWind = 50,
             autoDryWindKmh = 22.0,
-            warmAsphaltTemp = 21.0, coldAsphaltTemp = 9.0
+            warmAsphaltTemp = 21.0, coldAsphaltTemp = 10.0
         )
     }
 
@@ -444,24 +502,25 @@ class WeatherAdvisor {
             warmAsphaltTemp = 25.0, coldAsphaltTemp = 14.0
         )
         Season.WINTER -> WetRoadThresholds(
-            condensationHumidity = 90, condensationDewSpread = 2.0,
-            extremeHumidity = 96, extremeDewSpread = 2.5,
-            precip24hThreshold = 1.2, precip24hHumidity = 75,
-            recent3hThreshold = 0.4, recent3hHumidity = 72,
-            recent3hStrongThreshold = 0.2, recent3hStrongHumidity = 88,
+            // Madrid/Meseta: el aire es seco, pero el asfalto frío retiene rocío y lluvia ligera.
+            condensationHumidity = 84, condensationDewSpread = 3.5,
+            extremeHumidity = 92, extremeDewSpread = 4.0,
+            precip24hThreshold = 0.8, precip24hHumidity = 65,
+            recent3hThreshold = 0.3, recent3hHumidity = 65,
+            recent3hStrongThreshold = 0.15, recent3hStrongHumidity = 80,
             autoDryHumidityDay = 50, autoDryHumidityWind = 40,
             autoDryWindKmh = 22.0,
-            warmAsphaltTemp = 16.0, coldAsphaltTemp = 4.0
+            warmAsphaltTemp = 16.0, coldAsphaltTemp = 8.0
         )
         Season.SPRING, Season.AUTUMN -> WetRoadThresholds(
-            condensationHumidity = 92, condensationDewSpread = 1.8,
-            extremeHumidity = 97, extremeDewSpread = 2.2,
-            precip24hThreshold = 2.5, precip24hHumidity = 76,
-            recent3hThreshold = 0.6, recent3hHumidity = 72,
-            recent3hStrongThreshold = 0.3, recent3hStrongHumidity = 88,
+            condensationHumidity = 88, condensationDewSpread = 3.0,
+            extremeHumidity = 94, extremeDewSpread = 3.5,
+            precip24hThreshold = 2.0, precip24hHumidity = 70,
+            recent3hThreshold = 0.5, recent3hHumidity = 68,
+            recent3hStrongThreshold = 0.25, recent3hStrongHumidity = 85,
             autoDryHumidityDay = 60, autoDryHumidityWind = 45,
             autoDryWindKmh = 20.0,
-            warmAsphaltTemp = 20.0, coldAsphaltTemp = 8.0
+            warmAsphaltTemp = 20.0, coldAsphaltTemp = 10.0
         )
     }
 
@@ -478,24 +537,26 @@ class WeatherAdvisor {
             warmAsphaltTemp = 22.0, coldAsphaltTemp = 13.0
         )
         Season.WINTER -> WetRoadThresholds(
-            condensationHumidity = 90, condensationDewSpread = 3.0,
-            extremeHumidity = 96, extremeDewSpread = 3.5,
-            precip24hThreshold = 1.0, precip24hHumidity = 80,
-            recent3hThreshold = 0.3, recent3hHumidity = 78,
-            recent3hStrongThreshold = 0.15, recent3hStrongHumidity = 88,
+            // HR nocturna ~80–95 % casi siempre: NO bajar condensación a ~82 (falso positivo diario).
+            // El badge debe salir sobre todo por lluvia residual; el asfalto tarda en secar.
+            condensationHumidity = 88, condensationDewSpread = 3.5,
+            extremeHumidity = 94, extremeDewSpread = 4.0,
+            precip24hThreshold = 0.8, precip24hHumidity = 70,
+            recent3hThreshold = 0.25, recent3hHumidity = 68,
+            recent3hStrongThreshold = 0.1, recent3hStrongHumidity = 80,
             autoDryHumidityDay = 50, autoDryHumidityWind = 42,
             autoDryWindKmh = 28.0,
-            warmAsphaltTemp = 16.0, coldAsphaltTemp = 5.0
+            warmAsphaltTemp = 16.0, coldAsphaltTemp = 10.0
         )
         Season.SPRING, Season.AUTUMN -> WetRoadThresholds(
-            condensationHumidity = 91, condensationDewSpread = 2.5,
-            extremeHumidity = 97, extremeDewSpread = 3.0,
-            precip24hThreshold = 1.8, precip24hHumidity = 80,
-            recent3hThreshold = 0.5, recent3hHumidity = 78,
-            recent3hStrongThreshold = 0.25, recent3hStrongHumidity = 88,
+            condensationHumidity = 90, condensationDewSpread = 3.0,
+            extremeHumidity = 95, extremeDewSpread = 3.5,
+            precip24hThreshold = 1.5, precip24hHumidity = 72,
+            recent3hThreshold = 0.4, recent3hHumidity = 70,
+            recent3hStrongThreshold = 0.2, recent3hStrongHumidity = 82,
             autoDryHumidityDay = 60, autoDryHumidityWind = 50,
             autoDryWindKmh = 24.0,
-            warmAsphaltTemp = 19.0, coldAsphaltTemp = 8.0
+            warmAsphaltTemp = 19.0, coldAsphaltTemp = 11.0
         )
     }
 
@@ -512,24 +573,25 @@ class WeatherAdvisor {
             warmAsphaltTemp = 26.0, coldAsphaltTemp = 15.0
         )
         Season.WINTER -> WetRoadThresholds(
-            condensationHumidity = 88, condensationDewSpread = 2.5,
-            extremeHumidity = 95, extremeDewSpread = 3.0,
-            precip24hThreshold = 1.5, precip24hHumidity = 75,
-            recent3hThreshold = 0.4, recent3hHumidity = 72,
-            recent3hStrongThreshold = 0.2, recent3hStrongHumidity = 85,
+            // Mismo agujero que BCN: 88 % se saltaba noches a ~85 % con suelo mojado.
+            condensationHumidity = 83, condensationDewSpread = 3.5,
+            extremeHumidity = 91, extremeDewSpread = 4.0,
+            precip24hThreshold = 1.0, precip24hHumidity = 70,
+            recent3hThreshold = 0.3, recent3hHumidity = 68,
+            recent3hStrongThreshold = 0.15, recent3hStrongHumidity = 80,
             autoDryHumidityDay = 55, autoDryHumidityWind = 45,
             autoDryWindKmh = 22.0,
-            warmAsphaltTemp = 19.0, coldAsphaltTemp = 8.0
+            warmAsphaltTemp = 19.0, coldAsphaltTemp = 12.0
         )
         Season.SPRING, Season.AUTUMN -> WetRoadThresholds(
-            condensationHumidity = 93, condensationDewSpread = 1.8,
-            extremeHumidity = 97, extremeDewSpread = 2.2,
-            precip24hThreshold = 3.0, precip24hHumidity = 78,
-            recent3hThreshold = 0.7, recent3hHumidity = 75,
-            recent3hStrongThreshold = 0.4, recent3hStrongHumidity = 88,
+            condensationHumidity = 88, condensationDewSpread = 2.8,
+            extremeHumidity = 94, extremeDewSpread = 3.2,
+            precip24hThreshold = 2.5, precip24hHumidity = 74,
+            recent3hThreshold = 0.55, recent3hHumidity = 70,
+            recent3hStrongThreshold = 0.3, recent3hStrongHumidity = 85,
             autoDryHumidityDay = 68, autoDryHumidityWind = 52,
             autoDryWindKmh = 20.0,
-            warmAsphaltTemp = 22.0, coldAsphaltTemp = 10.0
+            warmAsphaltTemp = 22.0, coldAsphaltTemp = 12.0
         )
     }
 
@@ -546,24 +608,25 @@ class WeatherAdvisor {
             warmAsphaltTemp = 23.0, coldAsphaltTemp = 12.0
         )
         Season.WINTER -> WetRoadThresholds(
-            condensationHumidity = 87, condensationDewSpread = 2.5,
-            extremeHumidity = 94, extremeDewSpread = 3.0,
-            precip24hThreshold = 1.0, precip24hHumidity = 70,
-            recent3hThreshold = 0.3, recent3hHumidity = 70,
-            recent3hStrongThreshold = 0.15, recent3hStrongHumidity = 85,
+            // Rocío/escarcha con HR ~80 % y asfalto bajo 6 °C: 87 % / 3 °C se lo perdía.
+            condensationHumidity = 80, condensationDewSpread = 3.5,
+            extremeHumidity = 88, extremeDewSpread = 4.0,
+            precip24hThreshold = 0.7, precip24hHumidity = 65,
+            recent3hThreshold = 0.2, recent3hHumidity = 62,
+            recent3hStrongThreshold = 0.1, recent3hStrongHumidity = 75,
             autoDryHumidityDay = 50, autoDryHumidityWind = 40,
             autoDryWindKmh = 25.0,
-            warmAsphaltTemp = 14.0, coldAsphaltTemp = 3.0
+            warmAsphaltTemp = 14.0, coldAsphaltTemp = 6.0
         )
         Season.SPRING, Season.AUTUMN -> WetRoadThresholds(
-            condensationHumidity = 90, condensationDewSpread = 2.0,
-            extremeHumidity = 96, extremeDewSpread = 2.5,
-            precip24hThreshold = 2.0, precip24hHumidity = 75,
-            recent3hThreshold = 0.5, recent3hHumidity = 73,
-            recent3hStrongThreshold = 0.25, recent3hStrongHumidity = 87,
+            condensationHumidity = 85, condensationDewSpread = 3.0,
+            extremeHumidity = 92, extremeDewSpread = 3.5,
+            precip24hThreshold = 1.5, precip24hHumidity = 70,
+            recent3hThreshold = 0.4, recent3hHumidity = 68,
+            recent3hStrongThreshold = 0.2, recent3hStrongHumidity = 82,
             autoDryHumidityDay = 60, autoDryHumidityWind = 47,
             autoDryWindKmh = 22.0,
-            warmAsphaltTemp = 18.0, coldAsphaltTemp = 6.0
+            warmAsphaltTemp = 18.0, coldAsphaltTemp = 8.0
         )
     }
 
@@ -585,24 +648,25 @@ class WeatherAdvisor {
             warmAsphaltTemp = 22.0, coldAsphaltTemp = 14.0
         )
         Season.WINTER -> WetRoadThresholds(
-            condensationHumidity = 89, condensationDewSpread = 2.5,
-            extremeHumidity = 96, extremeDewSpread = 3.0,
-            precip24hThreshold = 1.5, precip24hHumidity = 75,
-            recent3hThreshold = 0.4, recent3hHumidity = 72,
-            recent3hStrongThreshold = 0.2, recent3hStrongHumidity = 86,
+            // Alisios: HR alta con suelo seco. Condensación estricta; más peso a lluvia real.
+            condensationHumidity = 90, condensationDewSpread = 2.8,
+            extremeHumidity = 95, extremeDewSpread = 3.2,
+            precip24hThreshold = 1.2, precip24hHumidity = 70,
+            recent3hThreshold = 0.35, recent3hHumidity = 68,
+            recent3hStrongThreshold = 0.15, recent3hStrongHumidity = 82,
             autoDryHumidityDay = 58, autoDryHumidityWind = 48,
             autoDryWindKmh = 22.0,
-            warmAsphaltTemp = 19.0, coldAsphaltTemp = 10.0
+            warmAsphaltTemp = 19.0, coldAsphaltTemp = 12.0
         )
         Season.SPRING, Season.AUTUMN -> WetRoadThresholds(
-            condensationHumidity = 91, condensationDewSpread = 2.0,
-            extremeHumidity = 97, extremeDewSpread = 2.5,
-            precip24hThreshold = 2.5, precip24hHumidity = 78,
-            recent3hThreshold = 0.6, recent3hHumidity = 75,
-            recent3hStrongThreshold = 0.3, recent3hStrongHumidity = 88,
+            condensationHumidity = 91, condensationDewSpread = 2.4,
+            extremeHumidity = 96, extremeDewSpread = 2.8,
+            precip24hThreshold = 2.0, precip24hHumidity = 74,
+            recent3hThreshold = 0.5, recent3hHumidity = 72,
+            recent3hStrongThreshold = 0.25, recent3hStrongHumidity = 85,
             autoDryHumidityDay = 65, autoDryHumidityWind = 52,
             autoDryWindKmh = 22.0,
-            warmAsphaltTemp = 20.0, coldAsphaltTemp = 12.0
+            warmAsphaltTemp = 20.0, coldAsphaltTemp = 13.0
         )
     }
 
@@ -619,24 +683,24 @@ class WeatherAdvisor {
             warmAsphaltTemp = 23.0, coldAsphaltTemp = 12.0
         )
         Season.WINTER -> WetRoadThresholds(
-            condensationHumidity = 89, condensationDewSpread = 2.5,
-            extremeHumidity = 95, extremeDewSpread = 3.0,
-            precip24hThreshold = 1.3, precip24hHumidity = 75,
-            recent3hThreshold = 0.35, recent3hHumidity = 73,
-            recent3hStrongThreshold = 0.2, recent3hStrongHumidity = 86,
+            condensationHumidity = 84, condensationDewSpread = 3.2,
+            extremeHumidity = 91, extremeDewSpread = 3.8,
+            precip24hThreshold = 1.0, precip24hHumidity = 70,
+            recent3hThreshold = 0.3, recent3hHumidity = 68,
+            recent3hStrongThreshold = 0.15, recent3hStrongHumidity = 80,
             autoDryHumidityDay = 52, autoDryHumidityWind = 42,
             autoDryWindKmh = 25.0,
-            warmAsphaltTemp = 17.0, coldAsphaltTemp = 5.0
+            warmAsphaltTemp = 17.0, coldAsphaltTemp = 10.0
         )
         Season.SPRING, Season.AUTUMN -> WetRoadThresholds(
-            condensationHumidity = 91, condensationDewSpread = 2.0,
-            extremeHumidity = 96, extremeDewSpread = 2.5,
-            precip24hThreshold = 2.2, precip24hHumidity = 77,
-            recent3hThreshold = 0.55, recent3hHumidity = 75,
-            recent3hStrongThreshold = 0.28, recent3hStrongHumidity = 88,
+            condensationHumidity = 87, condensationDewSpread = 2.8,
+            extremeHumidity = 93, extremeDewSpread = 3.2,
+            precip24hThreshold = 1.8, precip24hHumidity = 72,
+            recent3hThreshold = 0.45, recent3hHumidity = 70,
+            recent3hStrongThreshold = 0.22, recent3hStrongHumidity = 84,
             autoDryHumidityDay = 62, autoDryHumidityWind = 48,
             autoDryWindKmh = 22.0,
-            warmAsphaltTemp = 20.0, coldAsphaltTemp = 8.0
+            warmAsphaltTemp = 20.0, coldAsphaltTemp = 10.0
         )
     }
 
@@ -733,5 +797,7 @@ class WeatherAdvisor {
 
     companion object {
         private const val TAG = "WeatherAdvisor"
+        private const val CONDENSATION_APPROACH_MARGIN = 6
+        private const val CONDENSATION_DEW_APPROACH_SLACK = 2.0
     }
 }
